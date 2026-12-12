@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="hr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send a file</title>
+<link rel="stylesheet" href="Style.css">
+<link rel="stylesheet" href="Dodatno.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="container">
+    <a class="brand" href="index.html">File sorter online</a>
+    <nav class="nav">
+      <a href="index.html">Home</a>
+      <a href="upload.html">Upload</a>
+      <a href="datoteke.html">My files</a>
+      <a href="posalji.html" aria-current="page">Send</a>
+      <a href="preuzmi.html">Receive</a>
+      <a href="enkripcija.html">Encryption</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <h1>Send a file</h1>
+  <p class="sub">Create a private link. Anyone who has it can download the file until it expires.</p>
+
+  <div class="field">
+    <label for="existing">Choose from your uploaded files</label>
+    <select id="existing">
+      <option value="">Loading…</option>
+    </select>
+  </div>
+
+  <p></p>
+  <label id="drop" class="dropzone">
+    <input type="file" id="fileInput">
+    <span id="fileName">Or upload a new one</span>
+    <span id="fileMeta">Drag & drop or press</span>
+  </label>
+
+  <div class="check">
+    <label><input type="checkbox" id="encrypt"> Encrypt the new file in the browser first</label>
+  </div>
+
+  <div class="field" id="encryptField" hidden>
+    <label for="encryptPassword">Encryption password</label>
+    <input type="password" id="encryptPassword" autocomplete="new-password">
+  </div>
+
+  <div class="field">
+    <label for="hours">Link is valid for</label>
+    <select id="hours">
+      <option value="1">1 hour</option>
+      <option value="24" selected>1 day</option>
+      <option value="72">3 days</option>
+      <option value="168">7 days</option>
+    </select>
+  </div>
+
+  <div class="field">
+    <label for="limit">Download limit (0 means unlimited)</label>
+    <input type="number" id="limit" min="0" max="1000" value="0">
+  </div>
+
+  <div class="field">
+    <label for="password">Link password (optional)</label>
+    <input type="password" id="password" autocomplete="new-password">
+  </div>
+
+  <div class="actions">
+    <button type="button" class="btn" id="createBtn">Create link</button>
+  </div>
+
+  <progress id="bar" value="0" max="100" aria-label="Upload progress"></progress>
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <div class="card result" id="result" hidden>
+    <h3>Your link</h3>
+    <input type="text" id="link" readonly>
+    <p class="muted" id="linkMeta"></p>
+    <div class="actions">
+      <button type="button" class="btn" id="copyBtn">Copy link</button>
+      <button type="button" class="btn btn-danger" id="revokeBtn">Revoke</button>
+    </div>
+  </div>
+</main>
+
+<script src="kripto.js"></script>
+<script>
+  const API = "/api";
+  const MAX_BYTES = 100 * 1024 * 1024;
+
+  const $ = id => document.getElementById(id);
+  const existing = $("existing"), newFile = $("newFile"), bar = $("bar"),
+        status = $("status"), createBtn = $("createBtn"), result = $("result");
+
+  let token = null;
+
+  function setStatus(text, kind = "") {
+    status.textContent = text;
+    status.className = kind;
+  }
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  async function loadFiles() {
+    existing.replaceChildren();
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = "None selected";
+    existing.append(none);
+
+    try {
+      const res = await fetch(API + "/files");
+      if (!res.ok) throw new Error("error " + res.status);
+      const files = await res.json();
+      files.forEach(f => {
+        const option = document.createElement("option");
+        option.value = f.id;
+        option.textContent = f.name + " (" + formatSize(f.size) + ")";
+        existing.append(option);
+      });
+      const wanted = new URLSearchParams(location.search).get("file");
+      if (wanted) existing.value = wanted;
+    } catch (err) {
+      none.textContent = "Could not load files";
+    }
+  }
+
+  function upload(blob, name) {
+    return new Promise((resolve, reject) => {
+      const data = new FormData();
+      data.append("file", blob, name);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", API + "/upload");
+
+      xhr.upload.onprogress = e => {
+        if (!e.lengthComputable) return;
+        const percent = Math.round(e.loaded * 100 / e.total);
+        bar.value = percent;
+        setStatus("Uploading… " + percent + "%");
+      };
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(JSON.parse(xhr.responseText).storedAs);
+        } else {
+          let msg = "Upload failed (error " + xhr.status + ").";
+          try { msg = JSON.parse(xhr.responseText).error || msg; } catch (_) {}
+          reject(new Error(msg));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error("Could not reach the server."));
+      xhr.send(data);
+    });
+  }
+
+  $("encrypt").addEventListener("change", () => {
+    $("encryptField").hidden = !$("encrypt").checked;
+  });
+
+  createBtn.addEventListener("click", async () => {
+    createBtn.disabled = true;
+    result.hidden = true;
+    bar.value = 0;
+    setStatus("");
+
+    try {
+      let fileId = existing.value;
+      const file = newFile.files[0];
+
+      if (file) {
+        if (file.size > MAX_BYTES) throw new Error("That file is over 100 MB.");
+        let blob = file;
+        let name = file.name;
+
+        if ($("encrypt").checked) {
+          if (!$("encryptPassword").value) throw new Error("Enter an encryption password.");
+          if (!cryptoReady()) throw new Error("Encryption needs HTTPS or localhost.");
+          setStatus("Encrypting…");
+          blob = await encryptFile(file, $("encryptPassword").value);
+          name = file.name + ".enc";
+        }
+
+        setStatus("Uploading… 0%");
+        fileId = await upload(blob, name);
+      }
+
+      if (!fileId) throw new Error("Choose or upload a file first.");
+
+      setStatus("Creating link…");
+      const res = await fetch(API + "/share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileId: fileId,
+          hours: Number($("hours").value),
+          maxDownloads: Number($("limit").value) || 0,
+          password: $("password").value
+        })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Could not create the link (error " + res.status + ").");
+
+      token = body.token;
+      $("link").value = new URL("preuzmi.html", location.href).href + "?t=" + encodeURIComponent(token);
+
+      let meta = "Valid until " + new Date(body.expiresAt).toLocaleString("hr-HR");
+      if (body.maxDownloads > 0) meta += ", " + body.maxDownloads + " downloads";
+      if (body.passwordProtected) meta += ", password protected";
+      $("linkMeta").textContent = meta + ".";
+
+      result.hidden = false;
+      bar.value = 100;
+      setStatus("Link created.", "ok");
+    } catch (err) {
+      setStatus(err.message, "error");
+    }
+
+    createBtn.disabled = false;
+  });
+
+  $("copyBtn").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("link").value);
+      setStatus("Link copied.", "ok");
+    } catch (_) {
+      $("link").select();
+      setStatus("Press Ctrl+C to copy the link.");
+    }
+  });
+
+  $("revokeBtn").addEventListener("click", async () => {
+    if (!token) return;
+    try {
+      await fetch(API + "/share/" + encodeURIComponent(token), { method: "DELETE" });
+      result.hidden = true;
+      token = null;
+      setStatus("Link revoked.");
+    } catch (_) {
+      setStatus("Could not revoke the link.", "error");
+    }
+  });
+
+  loadFiles();
+</script>
+</body>
+</html>

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="hr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File sorter online</title>
+<link rel="stylesheet" href="Style.css">
+<link rel="stylesheet" href="Dodatno.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="container">
+    <a class="brand" href="index.html">File sorter online</a>
+    <nav class="nav">
+      <a href="index.html">Home</a>
+      <a href="upload.html" aria-current="page">Upload</a>
+      <a href="datoteke.html">My files</a>
+      <a href="posalji.html">Send</a>
+      <a href="preuzmi.html">Receive</a>
+      <a href="enkripcija.html">Encryption</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <h1>Upload a file</h1>
+  <p class="sub">Choose a file or drop it here. Maximum size is 100 MB.</p>
+
+  <label id="drop" class="dropzone">
+    <input type="file" id="fileInput">
+    <span id="fileName">Choose a file</span>
+    <span id="fileMeta">or drag it onto this box</span>
+  </label>
+
+  <div class="field">
+    <label for="description">Description (optional)</label>
+    <input type="text" id="description" maxlength="200">
+  </div>
+
+  <div class="check">
+    <label><input type="checkbox" id="encrypt"> Encrypt with a password before uploading</label>
+  </div>
+
+  <div class="field" id="passwordField" hidden>
+    <label for="password">Password</label>
+    <input type="password" id="password" autocomplete="new-password">
+  </div>
+
+  <div class="actions">
+    <button type="button" class="btn" id="uploadBtn" disabled>Upload</button>
+    <button type="button" class="btn btn-secondary" id="cancelBtn" disabled>Cancel</button>
+  </div>
+
+  <progress id="bar" value="0" max="100" aria-label="Upload progress"></progress>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+
+<script src="kripto.js"></script>
+<script>
+  const UPLOAD_URL = "/api/upload";
+  const MAX_BYTES = 100 * 1024 * 1024;
+
+  const $ = id => document.getElementById(id);
+  const input = $("fileInput"), drop = $("drop"), uploadBtn = $("uploadBtn"),
+        cancelBtn = $("cancelBtn"), bar = $("bar"), status = $("status");
+
+  let selected = null;
+  let xhr = null;
+
+  function setStatus(text, kind = "") {
+    status.textContent = text;
+    status.className = kind;
+  }
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  function chooseFile(file) {
+    if (!file) return;
+    if (file.size > MAX_BYTES) {
+      selected = null;
+      uploadBtn.disabled = true;
+      setStatus("That file is over 100 MB. Choose a smaller one.", "error");
+      return;
+    }
+    selected = file;
+    $("fileName").textContent = file.name;
+    $("fileMeta").textContent = formatSize(file.size);
+    bar.value = 0;
+    uploadBtn.disabled = false;
+    setStatus("Ready to upload.");
+  }
+
+  function setUploading(on) {
+    uploadBtn.disabled = on || !selected;
+    cancelBtn.disabled = !on;
+    input.disabled = on;
+  }
+
+  input.addEventListener("change", () => chooseFile(input.files[0]));
+
+  $("encrypt").addEventListener("change", () => {
+    $("passwordField").hidden = !$("encrypt").checked;
+  });
+
+  ["dragenter", "dragover"].forEach(ev =>
+    drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("is-dragover"); }));
+  ["dragleave", "drop"].forEach(ev =>
+    drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("is-dragover"); }));
+  drop.addEventListener("drop", e => chooseFile(e.dataTransfer.files[0]));
+
+  uploadBtn.addEventListener("click", async () => {
+    if (!selected) return;
+
+    let payload = selected;
+    let payloadName = selected.name;
+
+    if ($("encrypt").checked) {
+      const password = $("password").value;
+      if (!password) {
+        setStatus("Enter a password for encryption.", "error");
+        return;
+      }
+      if (!cryptoReady()) {
+        setStatus("Encryption needs HTTPS or localhost.", "error");
+        return;
+      }
+      uploadBtn.disabled = true;
+      setStatus("Encrypting…");
+      try {
+        payload = await encryptFile(selected, password);
+        payloadName = selected.name + ".enc";
+      } catch (_) {
+        uploadBtn.disabled = false;
+        setStatus("Encryption failed.", "error");
+        return;
+      }
+    }
+
+    const data = new FormData();
+    data.append("file", payload, payloadName);
+    data.append("description", $("description").value);
+
+    xhr = new XMLHttpRequest();
+    xhr.open("POST", UPLOAD_URL);
+
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      const percent = Math.round(e.loaded * 100 / e.total);
+      bar.value = percent;
+      setStatus("Uploading… " + percent + "%");
+    };
+
+    xhr.onload = () => {
+      setUploading(false);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        bar.value = 100;
+        setStatus("Upload complete.", "ok");
+      } else {
+        let msg = "Upload failed (error " + xhr.status + ").";
+        try { msg = JSON.parse(xhr.responseText).error || msg; } catch (_) {}
+        setStatus(msg, "error");
+      }
+    };
+
+    xhr.onerror = () => {
+      setUploading(false);
+      setStatus("Could not reach the server. Check your connection and try again.", "error");
+    };
+
+    xhr.onabort = () => {
+      setUploading(false);
+      bar.value = 0;
+      setStatus("Upload canceled.");
+    };
+
+    setUploading(true);
+    setStatus("Uploading… 0%");
+    xhr.send(data);
+  });
+
+  cancelBtn.addEventListener("click", () => { if (xhr) xhr.abort(); });
+</script>
+</body>
+</html>

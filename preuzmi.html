@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="hr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receive a file</title>
+<link rel="stylesheet" href="Style.css">
+<link rel="stylesheet" href="Dodatno.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="container">
+    <a class="brand" href="index.html">File sorter online</a>
+    <nav class="nav">
+      <a href="index.html">Home</a>
+      <a href="upload.html">Upload</a>
+      <a href="datoteke.html">My files</a>
+      <a href="posalji.html">Send</a>
+      <a href="preuzmi.html" aria-current="page">Receive</a>
+      <a href="enkripcija.html">Encryption</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <h1>Receive a file</h1>
+  <p class="sub">Open the link you were sent or paste its code below.</p>
+
+  <div id="enter">
+    <div class="field">
+      <label for="code">Link or code</label>
+      <input type="text" id="code" autocomplete="off">
+    </div>
+    <div class="actions">
+      <button type="button" class="btn" id="openBtn">Open</button>
+    </div>
+  </div>
+
+  <div class="card result" id="info" hidden>
+    <h3 id="name"></h3>
+    <p class="muted" id="meta"></p>
+    <div class="field" id="passwordField" hidden>
+      <label for="password">Password</label>
+      <input type="password" id="password" autocomplete="off">
+    </div>
+    <div class="actions">
+      <button type="button" class="btn" id="downloadBtn">Download</button>
+    </div>
+  </div>
+
+  <p id="status" role="status" aria-live="polite"></p>
+  <p id="hint" hidden>This file is encrypted. After downloading it, <a href="enkripcija.html?mode=decrypt">decrypt it here</a>.</p>
+</main>
+
+<script src="kripto.js"></script>
+<script>
+  const API = "/api/share";
+
+  const $ = id => document.getElementById(id);
+  const status = $("status");
+
+  let token = new URLSearchParams(location.search).get("t");
+  let info = null;
+
+  function setStatus(text, kind = "") {
+    status.textContent = text;
+    status.className = kind;
+  }
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  function tokenFrom(text) {
+    text = text.trim();
+    try {
+      const t = new URL(text).searchParams.get("t");
+      if (t) return t;
+    } catch (_) {}
+    return text;
+  }
+
+  function url() {
+    return API + "/" + encodeURIComponent(token) + "/download";
+  }
+
+  async function showInfo() {
+    $("enter").hidden = true;
+    setStatus("Loading…");
+
+    try {
+      const res = await fetch(API + "/" + encodeURIComponent(token));
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "This link does not exist or has expired.");
+
+      info = body;
+      $("name").textContent = body.name;
+
+      let meta = formatSize(body.size) + ", valid until " + new Date(body.expiresAt).toLocaleString("hr-HR");
+      if (body.remaining > 0) meta += ", " + body.remaining + " downloads left";
+      $("meta").textContent = meta;
+
+      $("passwordField").hidden = !body.passwordProtected;
+      $("info").hidden = false;
+      setStatus("");
+    } catch (err) {
+      $("info").hidden = true;
+      $("enter").hidden = false;
+      setStatus(err.message, "error");
+    }
+  }
+
+  function finished() {
+    setStatus("Download started.", "ok");
+    $("hint").hidden = !info.name.toLowerCase().endsWith(".enc");
+  }
+
+  $("openBtn").addEventListener("click", () => {
+    const value = tokenFrom($("code").value);
+    if (!value) {
+      setStatus("Enter a link or code.", "error");
+      return;
+    }
+    token = value;
+    showInfo();
+  });
+
+  $("downloadBtn").addEventListener("click", async () => {
+    if (!info) return;
+
+    if (!info.passwordProtected) {
+      const a = document.createElement("a");
+      a.href = url();
+      a.download = info.name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      finished();
+      return;
+    }
+
+    const password = $("password").value;
+    if (!password) {
+      setStatus("Enter the password.", "error");
+      return;
+    }
+
+    $("downloadBtn").disabled = true;
+    setStatus("Downloading…");
+
+    try {
+      const res = await fetch(url(), { headers: { "X-Share-Password": encodeURIComponent(password) } });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (res.status === 404 || res.status === 429) $("info").hidden = true;
+        throw new Error(body.error || "Download failed (error " + res.status + ").");
+      }
+      saveBlob(await res.blob(), info.name);
+      finished();
+    } catch (err) {
+      setStatus(err.message, "error");
+    }
+
+    $("downloadBtn").disabled = false;
+  });
+
+  if (token) showInfo();
+</script>
+</body>
+</html>

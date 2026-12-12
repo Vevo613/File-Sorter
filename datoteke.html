@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="hr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My files</title>
+<link rel="stylesheet" href="Style.css">
+<link rel="stylesheet" href="Dodatno.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="container">
+    <a class="brand" href="index.html">File sorter online</a>
+    <nav class="nav">
+      <a href="index.html">Home</a>
+      <a href="upload.html">Upload</a>
+      <a href="datoteke.html" aria-current="page">My files</a>
+      <a href="posalji.html">Send</a>
+      <a href="preuzmi.html">Receive</a>
+      <a href="enkripcija.html">Encryption</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wide">
+  <div class="page-intro">
+    <h1>My files</h1>
+    <p>Everything you have uploaded, sorted by type.</p>
+  </div>
+
+  <div class="toolbar">
+    <div class="field grow">
+      <label for="search">Search</label>
+      <input type="search" id="search" placeholder="File name">
+    </div>
+    <div class="field">
+      <label for="category">Type</label>
+      <select id="category">
+        <option value="">All types</option>
+        <option>Images</option>
+        <option>Documents</option>
+        <option>Audio</option>
+        <option>Video</option>
+        <option>Archives</option>
+        <option>Encrypted</option>
+        <option>Code</option>
+        <option>Other</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="sort">Sort by</label>
+      <select id="sort">
+        <option value="newest">Newest first</option>
+        <option value="oldest">Oldest first</option>
+        <option value="name">Name</option>
+        <option value="size">Largest first</option>
+      </select>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn btn-secondary" id="refreshBtn">Refresh</button>
+    </div>
+  </div>
+
+  <div class="summary" id="summary"></div>
+
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th class="num">Size</th>
+          <th>Uploaded</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty-state" id="empty" hidden>
+      <strong>No files found</strong>
+      Upload a file or change the filters.
+    </div>
+  </div>
+
+  <p id="message" role="status" aria-live="polite"></p>
+</main>
+
+<footer class="site-footer">
+  <div class="container">File sorter online</div>
+</footer>
+
+<script>
+  const API_URL = "/api/files";
+
+  const $ = id => document.getElementById(id);
+  const rows = $("rows"), empty = $("empty"), summary = $("summary"), message = $("message");
+
+  let files = [];
+
+  function setMessage(text, kind = "") {
+    message.textContent = text;
+    message.className = kind;
+  }
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  function formatDate(ms) {
+    return new Date(ms).toLocaleString("hr-HR");
+  }
+
+  function visibleFiles() {
+    const query = $("search").value.trim().toLowerCase();
+    const category = $("category").value;
+    const sort = $("sort").value;
+
+    const list = files.filter(f =>
+      (!category || f.category === category) &&
+      (!query || f.name.toLowerCase().includes(query)));
+
+    list.sort((a, b) => {
+      if (sort === "oldest") return a.modified - b.modified;
+      if (sort === "name") return a.name.localeCompare(b.name);
+      if (sort === "size") return b.size - a.size;
+      return b.modified - a.modified;
+    });
+
+    return list;
+  }
+
+  function renderSummary() {
+    const counts = {};
+    let total = 0;
+    files.forEach(f => {
+      counts[f.category] = (counts[f.category] || 0) + 1;
+      total += f.size;
+    });
+
+    summary.replaceChildren();
+    const all = document.createElement("span");
+    all.className = "badge";
+    all.textContent = files.length + " files, " + formatSize(total);
+    summary.append(all);
+
+    Object.keys(counts).sort().forEach(name => {
+      const badge = document.createElement("span");
+      badge.className = "badge badge-warning";
+      badge.textContent = name + ": " + counts[name];
+      summary.append(badge);
+    });
+  }
+
+  function cell(text, className = "") {
+    const td = document.createElement("td");
+    td.textContent = text;
+    if (className) td.className = className;
+    return td;
+  }
+
+  function renderRows() {
+    const list = visibleFiles();
+    rows.replaceChildren();
+    empty.hidden = list.length > 0;
+
+    list.forEach(f => {
+      const tr = document.createElement("tr");
+      tr.className = "row-enter";
+
+      const name = cell(f.name, "file-name");
+      name.title = f.name;
+      tr.append(name);
+
+      const type = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = f.category;
+      type.append(badge);
+      tr.append(type);
+
+      tr.append(cell(formatSize(f.size), "num"));
+      tr.append(cell(formatDate(f.modified)));
+
+      const actions = document.createElement("td");
+      const box = document.createElement("div");
+      box.className = "row-actions";
+
+      const download = document.createElement("a");
+      download.className = "btn btn-small";
+      download.href = API_URL + "/" + encodeURIComponent(f.id);
+      download.textContent = "Download";
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "btn btn-small btn-danger";
+      remove.textContent = "Delete";
+      remove.addEventListener("click", () => removeFile(f));
+
+      const send = document.createElement("a");
+      send.className = "btn btn-small btn-secondary";
+      send.href = "posalji.html?file=" + encodeURIComponent(f.id);
+      send.textContent = "Send";
+
+      box.append(download, send, remove);
+      actions.append(box);
+      tr.append(actions);
+      rows.append(tr);
+    });
+  }
+
+  function render() {
+    renderSummary();
+    renderRows();
+  }
+
+  async function loadFiles() {
+    setMessage("Loading…");
+    try {
+      const res = await fetch(API_URL);
+      if (!res.ok) throw new Error("error " + res.status);
+      files = await res.json();
+      setMessage("");
+      render();
+    } catch (err) {
+      files = [];
+      render();
+      setMessage("Could not load the files. Check that the server is running.", "error");
+    }
+  }
+
+  async function removeFile(f) {
+    if (!confirm("Delete " + f.name + "?")) return;
+    try {
+      const res = await fetch(API_URL + "/" + encodeURIComponent(f.id), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) throw new Error("error " + res.status);
+      files = files.filter(x => x.id !== f.id);
+      render();
+      setMessage("File deleted.");
+    } catch (err) {
+      setMessage("Could not delete the file.", "error");
+    }
+  }
+
+  $("search").addEventListener("input", renderRows);
+  $("category").addEventListener("change", renderRows);
+  $("sort").addEventListener("change", renderRows);
+  $("refreshBtn").addEventListener("click", loadFiles);
+
+  loadFiles();
+</script>
+</body>
+</html>
